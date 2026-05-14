@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.DirectoryServices.Protocols;
 using System.Net;
 using Jellyfin.Plugin.ActiveDirectory.Configuration;
+using Jellyfin.Plugin.ActiveDirectory.Security;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ActiveDirectory.Authentication;
@@ -76,6 +77,104 @@ public sealed class LdapClient
         {
             _logger.LogError(ex, "AD: authentication call failed for '{User}'", username);
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Attempts a bind with the configured service account and a single search.
+    /// </summary>
+    /// <returns>A short status string; "OK" on success, an error description otherwise.</returns>
+    public string TestConnection()
+    {
+        try
+        {
+            using var conn = OpenConnection();
+            BindServiceAccount(conn);
+            var probe = new SearchRequest(
+                _config.SearchBase,
+                "(objectClass=*)",
+                SearchScope.Base,
+                "distinguishedName");
+            _ = conn.SendRequest(probe);
+            return "OK";
+        }
+        catch (LdapException ex)
+        {
+            return $"LDAP error {ex.ErrorCode}: {ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            return $"{ex.GetType().Name}: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Checks whether the given user is a member of the configured admin group, optionally
+    /// walking nested group memberships using the AD-specific LDAP matching rule
+    /// <c>LDAP_MATCHING_RULE_IN_CHAIN</c> (OID 1.2.840.113556.1.4.1941).
+    /// </summary>
+    /// <param name="userDn">The user's distinguished name.</param>
+    /// <returns>True if the user is in the admin group (directly or transitively).</returns>
+    public bool IsUserInAdminGroup(string userDn)
+    {
+        if (string.IsNullOrWhiteSpace(_config.AdminGroupDn) || string.IsNullOrWhiteSpace(userDn))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var conn = OpenConnection();
+            BindServiceAccount(conn);
+
+            // Direct memberOf check.
+            if (!_config.UseNestedGroupsForAdmin)
+            {
+                var direct = new SearchRequest(
+                    userDn,
+                    "(objectClass=*)",
+                    SearchScope.Base,
+                    "memberOf");
+                var directResp = (SearchResponse)conn.SendRequest(direct);
+                if (directResp.Entries.Count == 0)
+                {
+                    return false;
+                }
+
+                var entry = directResp.Entries[0];
+                var memberOf = entry.Attributes["memberOf"];
+                if (memberOf is null)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < memberOf.Count; i++)
+                {
+                    if (memberOf[i] is string dn
+                        && string.Equals(dn, _config.AdminGroupDn, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            // Nested check via the AD-specific matching rule. Returns the user entry
+            // iff it is a transitive member of AdminGroupDn.
+            var filter = $"(&(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:={EscapeLdapFilter(_config.AdminGroupDn)}))";
+            var request = new SearchRequest(
+                userDn,
+                filter,
+                SearchScope.Base,
+                "distinguishedName");
+            var response = (SearchResponse)conn.SendRequest(request);
+            return response.Entries.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD: admin-group membership check failed for '{Dn}'", userDn);
+            return false;
         }
     }
 
@@ -171,7 +270,8 @@ public sealed class LdapClient
         }
 
         conn.AuthType = AuthType.Basic;
-        conn.Bind(new NetworkCredential(_config.BindDn, _config.BindPassword));
+        var password = ConfigEncryption.ResolveStored(_config.BindPassword);
+        conn.Bind(new NetworkCredential(_config.BindDn, password));
     }
 
     private LdapUserEntry? FindUser(LdapConnection conn, string username)

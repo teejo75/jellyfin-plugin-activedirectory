@@ -28,9 +28,15 @@ public class PluginConfiguration : BasePluginConfiguration
     public string BindDn { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the bind password. Stored plaintext in the plugin config XML;
-    /// the config directory should be ACL-restricted to the service account.
+    /// Gets or sets the bind password as a ciphertext blob produced by
+    /// <see cref="Jellyfin.Plugin.ActiveDirectory.Security.ConfigEncryption.Protect(string?)"/>.
     /// </summary>
+    /// <remarks>
+    /// The configuration UI never sets this field via the standard config update path;
+    /// it posts plaintext to the <c>BindPassword</c> API endpoint, which encrypts and
+    /// saves. Legacy plaintext values from earlier plugin versions still work — the
+    /// resolver falls back to using the stored value as-is when decryption fails.
+    /// </remarks>
     public string BindPassword { get; set; } = string.Empty;
 
     /// <summary>
@@ -55,6 +61,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// when provisioned. Leave blank to never auto-grant admin.
     /// </summary>
     public string AdminGroupDn { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether <see cref="AdminGroupDn"/> should match
+    /// transitively (i.e. nested group memberships). Uses the AD-specific LDAP matching
+    /// rule OID <c>1.2.840.113556.1.4.1941</c>.
+    /// </summary>
+    public bool UseNestedGroupsForAdmin { get; set; } = true;
 
     /// <summary>
     /// Gets or sets a value indicating whether the scheduled task should prune Jellyfin

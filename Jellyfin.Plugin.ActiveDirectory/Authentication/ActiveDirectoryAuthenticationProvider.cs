@@ -97,9 +97,13 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
         var t = cfg.UserPolicy;
         var entry = _lastAuthEntry.Value;
 
+        var isAdmin = entry is not null
+            && !string.IsNullOrWhiteSpace(cfg.AdminGroupDn)
+            && CheckAdminGroup(cfg, entry);
+
         var policy = new UserPolicy
         {
-            IsAdministrator = IsInAdminGroup(entry, cfg.AdminGroupDn),
+            IsAdministrator = isAdmin,
             IsHidden = false,
             IsDisabled = false,
             EnableUserPreferenceAccess = t.EnableUserPreferenceAccess,
@@ -137,14 +141,23 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
         return policy;
     }
 
-    private static bool IsInAdminGroup(LdapUserEntry? entry, string adminGroupDn)
+    private bool CheckAdminGroup(PluginConfiguration cfg, LdapUserEntry entry)
     {
-        if (entry is null || string.IsNullOrWhiteSpace(adminGroupDn))
+        // Fast path: direct memberOf scan that came back with the user entry.
+        if (entry.MemberOf.Any(dn =>
+                string.Equals(dn, cfg.AdminGroupDn, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (!cfg.UseNestedGroupsForAdmin)
         {
             return false;
         }
 
-        return entry.MemberOf.Any(dn => string.Equals(dn, adminGroupDn, StringComparison.OrdinalIgnoreCase));
+        // Slow path: transitive check via LDAP_MATCHING_RULE_IN_CHAIN.
+        var client = new LdapClient(cfg, _loggerFactory.CreateLogger<LdapClient>());
+        return client.IsUserInAdminGroup(entry.DistinguishedName);
     }
 
     private static Guid[] ParseGuidArray(string[] input)

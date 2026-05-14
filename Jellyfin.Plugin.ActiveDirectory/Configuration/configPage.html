@@ -48,8 +48,17 @@
                 </div>
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="BindPassword">Bind Password</label>
-                    <input id="BindPassword" name="BindPassword" type="password" is="emby-input" autocomplete="new-password" />
-                    <div class="fieldDescription">Stored in the plugin's XML config. Restrict filesystem access to the service account.</div>
+                    <input id="BindPassword" name="BindPassword" type="password" is="emby-input" autocomplete="new-password" placeholder="(leave blank to keep stored value)" />
+                    <div class="fieldDescription">
+                        Encrypted at rest with a machine-bound AES-256-GCM key. The current value is never returned to the browser;
+                        leave blank to keep the existing password. <span id="BindPasswordStatus"></span>
+                    </div>
+                </div>
+                <div>
+                    <button is="emby-button" type="button" id="TestConnectionButton" class="raised emby-button">
+                        <span>Test Connection</span>
+                    </button>
+                    <span id="TestConnectionResult" style="margin-left: 1em;"></span>
                 </div>
 
                 <h2>Directory Search</h2>
@@ -77,7 +86,14 @@
                     <label class="inputLabel inputLabelUnfocused" for="AdminGroupDn">Admin group DN</label>
                     <input id="AdminGroupDn" name="AdminGroupDn" type="text" is="emby-input"
                            placeholder="CN=Jellyfin-Admins,OU=Groups,DC=example,DC=com" />
-                    <div class="fieldDescription">Users in this exact group DN get <code>IsAdministrator = true</code> when JIT-provisioned. Leave blank to never auto-grant admin.</div>
+                    <div class="fieldDescription">Users in this group DN get <code>IsAdministrator = true</code> when JIT-provisioned. Leave blank to never auto-grant admin.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="UseNestedGroupsForAdmin" name="UseNestedGroupsForAdmin" type="checkbox" is="emby-checkbox" />
+                        <span>Walk nested group memberships when checking admin (LDAP_MATCHING_RULE_IN_CHAIN)</span>
+                    </label>
+                    <div class="fieldDescription">Adds one extra LDAP query per admin-user login. Disable for non-AD directories or to fall back to direct memberOf checks only.</div>
                 </div>
 
                 <h2>Lifecycle</h2>
@@ -210,8 +226,8 @@
                     </label>
                 </div>
                 <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="EnabledFolders">Library allowlist (comma-separated GUIDs)</label>
-                    <input id="EnabledFolders" type="text" is="emby-input" />
+                    <label class="inputLabel inputLabelUnfocused">Library allowlist</label>
+                    <div id="EnabledFoldersPicker" class="fieldDescription">Loading libraries...</div>
                     <div class="fieldDescription">Used only when "Allow all libraries" is off.</div>
                 </div>
                 <div class="checkboxContainer">
@@ -245,10 +261,20 @@
                     <input id="RemoteClientBitrateLimit" type="number" is="emby-input" min="0" />
                 </div>
 
-                <div>
+                <div style="margin-top: 1em;">
                     <button is="emby-button" type="submit" class="raised button-submit block emby-button">
                         <span>Save</span>
                     </button>
+                </div>
+                <div style="margin-top: 1em;">
+                    <button is="emby-button" type="button" id="ApplyPolicyButton" class="raised emby-button">
+                        <span>Apply policy to existing AD-owned users</span>
+                    </button>
+                    <span id="ApplyPolicyResult" style="margin-left: 1em;"></span>
+                    <div class="fieldDescription">
+                        Walks every Jellyfin user that was provisioned by this plugin and re-applies the policy template above.
+                        Existing administrator flag is preserved (AD group membership is not re-evaluated outside the login path).
+                    </div>
                 </div>
             </form>
         </div>
@@ -259,18 +285,21 @@
             pluginUniqueId: '5a282226-ef88-4b53-b416-8e39d61a1ba6'
         };
 
+        // Top-level config fields. Note: BindPassword is NOT in this list — it is
+        // written via the dedicated /BindPassword endpoint so plaintext never
+        // round-trips through the generic plugin config payload.
         var topLevelFields = [
             ['LdapHost', 'value'],
             ['LdapPort', 'valueInt'],
             ['SecurityMode', 'value'],
             ['AllowInsecureTls', 'checked'],
             ['BindDn', 'value'],
-            ['BindPassword', 'value'],
             ['SearchBase', 'value'],
             ['UserFilter', 'value'],
             ['UsernameAttribute', 'value'],
             ['DisplayNameAttribute', 'value'],
             ['AdminGroupDn', 'value'],
+            ['UseNestedGroupsForAdmin', 'checked'],
             ['EnableStaleUserPruning', 'checked']
         ];
 
@@ -291,8 +320,10 @@
             'MaxActiveSessions', 'RemoteClientBitrateLimit'
         ];
 
-        var policyArrayFields = [
-            'EnabledFolders', 'EnabledChannels', 'EnabledDevices'
+        // Free-text comma-separated arrays. EnabledFolders is handled by the
+        // library picker instead.
+        var policyTextArrayFields = [
+            'EnabledChannels', 'EnabledDevices'
         ];
 
         function applyConfigToForm(config) {
@@ -304,6 +335,10 @@
                 else el.value = config[f[0]] || '';
             });
 
+            document.getElementById('BindPasswordStatus').textContent =
+                config.BindPassword ? '(currently set)' : '(not set)';
+            document.getElementById('BindPassword').value = '';
+
             var policy = config.UserPolicy || {};
             policyBoolFields.forEach(function(k) {
                 var el = document.getElementById(k);
@@ -313,10 +348,12 @@
                 var el = document.getElementById(k);
                 if (el) el.value = policy[k] || 0;
             });
-            policyArrayFields.forEach(function(k) {
+            policyTextArrayFields.forEach(function(k) {
                 var el = document.getElementById(k);
                 if (el) el.value = (policy[k] || []).join(', ');
             });
+
+            renderLibraryPicker(policy.EnabledFolders || []);
         }
 
         function readFormIntoConfig(config) {
@@ -337,7 +374,7 @@
                 var el = document.getElementById(k);
                 if (el) policy[k] = parseInt(el.value, 10) || 0;
             });
-            policyArrayFields.forEach(function(k) {
+            policyTextArrayFields.forEach(function(k) {
                 var el = document.getElementById(k);
                 if (el) {
                     var raw = el.value || '';
@@ -346,7 +383,65 @@
                         .filter(function(s) { return s.length > 0; });
                 }
             });
+            policy.EnabledFolders = collectLibraryPickerSelection();
             config.UserPolicy = policy;
+        }
+
+        function renderLibraryPicker(selectedIds) {
+            var host = document.getElementById('EnabledFoldersPicker');
+            host.innerHTML = 'Loading libraries...';
+            ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))
+                .then(function(folders) {
+                    if (!folders || folders.length === 0) {
+                        host.innerHTML = '<em>No libraries defined yet.</em>';
+                        return;
+                    }
+                    var selected = new Set((selectedIds || []).map(String));
+                    var html = '';
+                    folders.forEach(function(f) {
+                        var id = (f.ItemId || f.Id || '').toString();
+                        if (!id) return;
+                        var checked = selected.has(id) ? 'checked' : '';
+                        html += '<div class="checkboxContainer">'
+                            +  '<label class="emby-checkbox-label">'
+                            +  '<input type="checkbox" is="emby-checkbox" data-folder-id="' + id + '" ' + checked + ' />'
+                            +  '<span>' + escapeHtml(f.Name) + '</span>'
+                            +  '</label></div>';
+                    });
+                    host.innerHTML = html;
+                })
+                .catch(function(err) {
+                    host.innerHTML = '<em>Could not load libraries: ' + escapeHtml(String(err)) + '</em>';
+                });
+        }
+
+        function collectLibraryPickerSelection() {
+            var host = document.getElementById('EnabledFoldersPicker');
+            var inputs = host.querySelectorAll('input[type="checkbox"][data-folder-id]');
+            var result = [];
+            inputs.forEach(function(el) {
+                if (el.checked) result.push(el.getAttribute('data-folder-id'));
+            });
+            return result;
+        }
+
+        function escapeHtml(s) {
+            return String(s).replace(/[&<>"']/g, function(c) {
+                return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c];
+            });
+        }
+
+        function saveBindPasswordIfDirty() {
+            var pw = document.getElementById('BindPassword').value;
+            if (!pw) {
+                return Promise.resolve();
+            }
+            return ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl('Plugins/ActiveDirectory/BindPassword'),
+                data: JSON.stringify({ Password: pw }),
+                contentType: 'application/json'
+            });
         }
 
         document.querySelector('#ActiveDirectoryConfigPage')
@@ -363,15 +458,74 @@
             .addEventListener('submit', function(e) {
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
-                ApiClient.getPluginConfiguration(ActiveDirectoryConfig.pluginUniqueId)
+                saveBindPasswordIfDirty()
+                    .then(function() {
+                        return ApiClient.getPluginConfiguration(ActiveDirectoryConfig.pluginUniqueId);
+                    })
                     .then(function(config) {
                         readFormIntoConfig(config);
-                        ApiClient.updatePluginConfiguration(ActiveDirectoryConfig.pluginUniqueId, config)
-                            .then(function(result) {
-                                Dashboard.processPluginConfigurationUpdateResult(result);
-                            });
+                        return ApiClient.updatePluginConfiguration(ActiveDirectoryConfig.pluginUniqueId, config);
+                    })
+                    .then(function(result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                        document.getElementById('BindPassword').value = '';
+                        document.getElementById('BindPasswordStatus').textContent = '(currently set)';
+                    })
+                    .catch(function(err) {
+                        Dashboard.hideLoadingMsg();
+                        Dashboard.alert({ message: 'Save failed: ' + (err && err.message ? err.message : err) });
                     });
                 return false;
+            });
+
+        document.getElementById('TestConnectionButton')
+            .addEventListener('click', function() {
+                var resultEl = document.getElementById('TestConnectionResult');
+                resultEl.textContent = 'Testing...';
+                // Save the current form first so the test uses what's on screen.
+                saveBindPasswordIfDirty()
+                    .then(function() {
+                        return ApiClient.getPluginConfiguration(ActiveDirectoryConfig.pluginUniqueId);
+                    })
+                    .then(function(config) {
+                        readFormIntoConfig(config);
+                        return ApiClient.updatePluginConfiguration(ActiveDirectoryConfig.pluginUniqueId, config);
+                    })
+                    .then(function() {
+                        return ApiClient.ajax({
+                            type: 'POST',
+                            url: ApiClient.getUrl('Plugins/ActiveDirectory/TestConnection'),
+                            dataType: 'json'
+                        });
+                    })
+                    .then(function(r) {
+                        resultEl.textContent = (r.Success ? '✓ ' : '✗ ') + r.Message;
+                        resultEl.style.color = r.Success ? 'green' : 'red';
+                    })
+                    .catch(function(err) {
+                        resultEl.textContent = 'Request failed: ' + (err && err.message ? err.message : err);
+                        resultEl.style.color = 'red';
+                    });
+            });
+
+        document.getElementById('ApplyPolicyButton')
+            .addEventListener('click', function() {
+                var resultEl = document.getElementById('ApplyPolicyResult');
+                resultEl.textContent = 'Applying...';
+                resultEl.style.color = '';
+                ApiClient.ajax({
+                    type: 'POST',
+                    url: ApiClient.getUrl('Plugins/ActiveDirectory/ApplyPolicyToExistingUsers'),
+                    dataType: 'json'
+                })
+                .then(function(r) {
+                    resultEl.textContent = 'Updated ' + r.Updated + ' of ' + r.Total + ' plugin-owned users.';
+                    resultEl.style.color = 'green';
+                })
+                .catch(function(err) {
+                    resultEl.textContent = 'Request failed: ' + (err && err.message ? err.message : err);
+                    resultEl.style.color = 'red';
+                });
             });
     </script>
 </div>
