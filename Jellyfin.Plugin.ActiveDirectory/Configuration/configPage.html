@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Active Directory Authentication</title>
+</head>
+<body>
+<div id="ActiveDirectoryConfigPage"
+     data-role="page"
+     class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button,emby-select,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="ActiveDirectoryConfigForm">
+
+                <h2>LDAP Server</h2>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="LdapHost">Host</label>
+                    <input id="LdapHost" name="LdapHost" type="text" is="emby-input" required />
+                    <div class="fieldDescription">DNS name or IP of the AD domain controller.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="LdapPort">Port</label>
+                    <input id="LdapPort" name="LdapPort" type="number" is="emby-input" min="1" max="65535" />
+                    <div class="fieldDescription">389 for LDAP / StartTLS, 636 for LDAPS.</div>
+                </div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="SecurityMode">Security mode</label>
+                    <select id="SecurityMode" name="SecurityMode" is="emby-select" class="emby-select-withcolor emby-select">
+                        <option value="None">None (plaintext)</option>
+                        <option value="StartTls">StartTLS</option>
+                        <option value="Ldaps">LDAPS</option>
+                    </select>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="AllowInsecureTls" name="AllowInsecureTls" type="checkbox" is="emby-checkbox" />
+                        <span>Allow self-signed / untrusted server certificates (TLS only)</span>
+                    </label>
+                </div>
+
+                <h2>Service Account (Bind)</h2>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="BindDn">Bind DN</label>
+                    <input id="BindDn" name="BindDn" type="text" is="emby-input"
+                           placeholder="CN=svc_jellyfin,OU=Service Accounts,DC=example,DC=com" />
+                    <div class="fieldDescription">Leave blank for anonymous bind.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="BindPassword">Bind Password</label>
+                    <input id="BindPassword" name="BindPassword" type="password" is="emby-input" autocomplete="new-password" />
+                    <div class="fieldDescription">Stored in the plugin's XML config. Restrict filesystem access to the service account.</div>
+                </div>
+
+                <h2>Directory Search</h2>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="SearchBase">Search base</label>
+                    <input id="SearchBase" name="SearchBase" type="text" is="emby-input"
+                           placeholder="OU=Users,DC=example,DC=com" required />
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="UserFilter">User filter</label>
+                    <input id="UserFilter" name="UserFilter" type="text" is="emby-input" />
+                    <div class="fieldDescription">LDAP filter. <code>{username}</code> is replaced with the supplied username.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="UsernameAttribute">Username attribute</label>
+                    <input id="UsernameAttribute" name="UsernameAttribute" type="text" is="emby-input" />
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="DisplayNameAttribute">Display name attribute</label>
+                    <input id="DisplayNameAttribute" name="DisplayNameAttribute" type="text" is="emby-input" />
+                </div>
+
+                <h2>Admin Mapping</h2>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="AdminGroupDn">Admin group DN</label>
+                    <input id="AdminGroupDn" name="AdminGroupDn" type="text" is="emby-input"
+                           placeholder="CN=Jellyfin-Admins,OU=Groups,DC=example,DC=com" />
+                    <div class="fieldDescription">Users in this exact group DN get <code>IsAdministrator = true</code> when JIT-provisioned. Leave blank to never auto-grant admin.</div>
+                </div>
+
+                <h2>Lifecycle</h2>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableStaleUserPruning" name="EnableStaleUserPruning" type="checkbox" is="emby-checkbox" />
+                        <span>Enable monthly prune of Jellyfin users no longer present in AD</span>
+                    </label>
+                    <div class="fieldDescription">Run on demand from <em>Dashboard → Scheduled Tasks → Prune stale Active Directory users</em>.</div>
+                </div>
+
+                <h2>Default User Policy</h2>
+                <p>Applied when a new Jellyfin user is provisioned on first successful AD login. Changes here do not retroactively affect existing users.</p>
+
+                <h3>Live TV</h3>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableLiveTvAccess" type="checkbox" is="emby-checkbox" />
+                        <span>Allow Live TV access</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableLiveTvManagement" type="checkbox" is="emby-checkbox" />
+                        <span>Allow Live TV management</span>
+                    </label>
+                </div>
+
+                <h3>Playback</h3>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableMediaPlayback" type="checkbox" is="emby-checkbox" />
+                        <span>Allow media playback</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableAudioPlaybackTranscoding" type="checkbox" is="emby-checkbox" />
+                        <span>Allow audio transcoding</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableVideoPlaybackTranscoding" type="checkbox" is="emby-checkbox" />
+                        <span>Allow video transcoding</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnablePlaybackRemuxing" type="checkbox" is="emby-checkbox" />
+                        <span>Allow remuxing</span>
+                    </label>
+                </div>
+
+                <h3>Content Management</h3>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableContentDeletion" type="checkbox" is="emby-checkbox" />
+                        <span>Allow content deletion</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableContentDownloading" type="checkbox" is="emby-checkbox" />
+                        <span>Allow content downloading</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableSyncTranscoding" type="checkbox" is="emby-checkbox" />
+                        <span>Allow sync transcoding</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableMediaConversion" type="checkbox" is="emby-checkbox" />
+                        <span>Allow media conversion</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableCollectionManagement" type="checkbox" is="emby-checkbox" />
+                        <span>Allow collection management</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableSubtitleManagement" type="checkbox" is="emby-checkbox" />
+                        <span>Allow subtitle management</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableLyricManagement" type="checkbox" is="emby-checkbox" />
+                        <span>Allow lyric management</span>
+                    </label>
+                </div>
+
+                <h3>Access</h3>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableRemoteAccess" type="checkbox" is="emby-checkbox" />
+                        <span>Allow remote (off-LAN) access</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableRemoteControlOfOtherUsers" type="checkbox" is="emby-checkbox" />
+                        <span>Allow remote control of other users</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableSharedDeviceControl" type="checkbox" is="emby-checkbox" />
+                        <span>Allow shared device control</span>
+                    </label>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableUserPreferenceAccess" type="checkbox" is="emby-checkbox" />
+                        <span>Allow editing of user preferences</span>
+                    </label>
+                </div>
+
+                <h3>Libraries / Channels / Devices</h3>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableAllFolders" type="checkbox" is="emby-checkbox" />
+                        <span>Allow all libraries</span>
+                    </label>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="EnabledFolders">Library allowlist (comma-separated GUIDs)</label>
+                    <input id="EnabledFolders" type="text" is="emby-input" />
+                    <div class="fieldDescription">Used only when "Allow all libraries" is off.</div>
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableAllChannels" type="checkbox" is="emby-checkbox" />
+                        <span>Allow all channels</span>
+                    </label>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="EnabledChannels">Channel allowlist (comma-separated GUIDs)</label>
+                    <input id="EnabledChannels" type="text" is="emby-input" />
+                </div>
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableAllDevices" type="checkbox" is="emby-checkbox" />
+                        <span>Allow all devices</span>
+                    </label>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="EnabledDevices">Device allowlist (comma-separated)</label>
+                    <input id="EnabledDevices" type="text" is="emby-input" />
+                </div>
+
+                <h3>Limits</h3>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="MaxActiveSessions">Max concurrent sessions (0 = unlimited)</label>
+                    <input id="MaxActiveSessions" type="number" is="emby-input" min="0" />
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="RemoteClientBitrateLimit">Remote client bitrate limit, bps (0 = unlimited)</label>
+                    <input id="RemoteClientBitrateLimit" type="number" is="emby-input" min="0" />
+                </div>
+
+                <div>
+                    <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                        <span>Save</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        var ActiveDirectoryConfig = {
+            pluginUniqueId: '5a282226-ef88-4b53-b416-8e39d61a1ba6'
+        };
+
+        var topLevelFields = [
+            ['LdapHost', 'value'],
+            ['LdapPort', 'valueInt'],
+            ['SecurityMode', 'value'],
+            ['AllowInsecureTls', 'checked'],
+            ['BindDn', 'value'],
+            ['BindPassword', 'value'],
+            ['SearchBase', 'value'],
+            ['UserFilter', 'value'],
+            ['UsernameAttribute', 'value'],
+            ['DisplayNameAttribute', 'value'],
+            ['AdminGroupDn', 'value'],
+            ['EnableStaleUserPruning', 'checked']
+        ];
+
+        var policyBoolFields = [
+            'EnableLiveTvAccess', 'EnableLiveTvManagement',
+            'EnableMediaPlayback', 'EnableAudioPlaybackTranscoding',
+            'EnableVideoPlaybackTranscoding', 'EnablePlaybackRemuxing',
+            'EnableContentDeletion', 'EnableContentDownloading',
+            'EnableSyncTranscoding', 'EnableMediaConversion',
+            'EnableRemoteAccess', 'EnableRemoteControlOfOtherUsers',
+            'EnableSharedDeviceControl', 'EnableUserPreferenceAccess',
+            'EnableCollectionManagement', 'EnableSubtitleManagement',
+            'EnableLyricManagement', 'EnableAllFolders',
+            'EnableAllChannels', 'EnableAllDevices'
+        ];
+
+        var policyIntFields = [
+            'MaxActiveSessions', 'RemoteClientBitrateLimit'
+        ];
+
+        var policyArrayFields = [
+            'EnabledFolders', 'EnabledChannels', 'EnabledDevices'
+        ];
+
+        function applyConfigToForm(config) {
+            topLevelFields.forEach(function(f) {
+                var el = document.getElementById(f[0]);
+                if (!el) return;
+                if (f[1] === 'checked') el.checked = !!config[f[0]];
+                else if (f[1] === 'valueInt') el.value = config[f[0]] || 0;
+                else el.value = config[f[0]] || '';
+            });
+
+            var policy = config.UserPolicy || {};
+            policyBoolFields.forEach(function(k) {
+                var el = document.getElementById(k);
+                if (el) el.checked = !!policy[k];
+            });
+            policyIntFields.forEach(function(k) {
+                var el = document.getElementById(k);
+                if (el) el.value = policy[k] || 0;
+            });
+            policyArrayFields.forEach(function(k) {
+                var el = document.getElementById(k);
+                if (el) el.value = (policy[k] || []).join(', ');
+            });
+        }
+
+        function readFormIntoConfig(config) {
+            topLevelFields.forEach(function(f) {
+                var el = document.getElementById(f[0]);
+                if (!el) return;
+                if (f[1] === 'checked') config[f[0]] = el.checked;
+                else if (f[1] === 'valueInt') config[f[0]] = parseInt(el.value, 10) || 0;
+                else config[f[0]] = el.value;
+            });
+
+            var policy = config.UserPolicy || {};
+            policyBoolFields.forEach(function(k) {
+                var el = document.getElementById(k);
+                if (el) policy[k] = el.checked;
+            });
+            policyIntFields.forEach(function(k) {
+                var el = document.getElementById(k);
+                if (el) policy[k] = parseInt(el.value, 10) || 0;
+            });
+            policyArrayFields.forEach(function(k) {
+                var el = document.getElementById(k);
+                if (el) {
+                    var raw = el.value || '';
+                    policy[k] = raw.split(',')
+                        .map(function(s) { return s.trim(); })
+                        .filter(function(s) { return s.length > 0; });
+                }
+            });
+            config.UserPolicy = policy;
+        }
+
+        document.querySelector('#ActiveDirectoryConfigPage')
+            .addEventListener('pageshow', function() {
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(ActiveDirectoryConfig.pluginUniqueId)
+                    .then(function(config) {
+                        applyConfigToForm(config);
+                        Dashboard.hideLoadingMsg();
+                    });
+            });
+
+        document.querySelector('#ActiveDirectoryConfigForm')
+            .addEventListener('submit', function(e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(ActiveDirectoryConfig.pluginUniqueId)
+                    .then(function(config) {
+                        readFormIntoConfig(config);
+                        ApiClient.updatePluginConfiguration(ActiveDirectoryConfig.pluginUniqueId, config)
+                            .then(function(result) {
+                                Dashboard.processPluginConfigurationUpdateResult(result);
+                            });
+                    });
+                return false;
+            });
+    </script>
+</div>
+</body>
+</html>
