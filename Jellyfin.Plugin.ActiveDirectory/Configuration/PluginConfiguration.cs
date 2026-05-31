@@ -70,11 +70,32 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool UseNestedGroupsForAdmin { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets a value indicating whether the scheduled task should prune Jellyfin
-    /// users that no longer exist in AD.
+    /// Gets or sets a value indicating whether a Jellyfin user is created on first
+    /// successful AD login (just-in-time provisioning). When false, users must be
+    /// created by the sync task before they can log in.
     /// </summary>
-    public bool EnableStaleUserPruning { get; set; }
+    public bool EnableJitProvisioning { get; set; } = true;
 
-    /// <summary>Gets or sets the user-policy template applied to JIT-provisioned users.</summary>
+    /// <summary>
+    /// Gets or sets a value indicating whether the daily scheduled task synchronises
+    /// users from AD into Jellyfin. The manual sync button works regardless of this flag.
+    /// </summary>
+    public bool EnableScheduledSync { get; set; }
+
+    /// <summary>
+    /// Gets or sets the LDAP filter used to enumerate users during a sync. Unlike
+    /// <see cref="UserFilter"/> this has no <c>{username}</c> placeholder; it should match
+    /// every account that ought to exist in Jellyfin.
+    /// </summary>
+    public string SyncUserFilter { get; set; } = "(&(objectCategory=person)(objectClass=user))";
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a sync deletes Jellyfin users that are
+    /// disabled or no longer present in AD. When false (default) the users are disabled
+    /// in Jellyfin instead of deleted, preserving their watch state and settings.
+    /// </summary>
+    public bool SyncDeletesRemovedUsers { get; set; }
+
+    /// <summary>Gets or sets the user-policy template applied to provisioned users.</summary>
     public UserPolicyTemplate UserPolicy { get; set; } = new();
 }

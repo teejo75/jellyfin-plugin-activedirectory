@@ -1,26 +1,31 @@
 ---
 name: "Active Directory Authentication"
 guid: "5a282226-ef88-4b53-b416-8e39d61a1ba6"
-version: "0.1.0.1"
+version: "0.2.0.0"
 targetAbi: "10.11.0.0"
 framework: "net9.0"
-overview: "LDAP-based Active Directory authentication with JIT user provisioning and a configurable default user policy."
+overview: "LDAP-based Active Directory authentication with user sync, JIT provisioning and a configurable default user policy."
 description: >
   Authenticates Jellyfin users against an Active Directory domain via LDAP.
-  Creates Jellyfin user accounts just-in-time on first successful login,
-  applying a configurable default user policy (Live TV access, content
-  management permissions, library/channel/device allowlists, session limits).
-  An optional scheduled task prunes Jellyfin users whose AD account has been
-  removed.
+  Creates Jellyfin user accounts just-in-time on first successful login and/or
+  via a daily synchronisation that pulls active AD users in and disables or
+  removes users that have been disabled or deleted in AD. Applies a
+  configurable default user policy (Live TV access, content management
+  permissions, library/channel/device allowlists, session limits). Includes
+  test buttons for the LDAP connection and the user search, and a manual sync.
 category: "Authentication"
 owner: "teejo75"
 artifacts:
 - "Jellyfin.Plugin.ActiveDirectory.dll"
 - "System.DirectoryServices.Protocols.dll"
 changelog: >
+  0.2.0.0: Add user synchronisation (daily scheduled task + manual button)
+  that creates active AD users in Jellyfin and disables/removes users gone
+  from AD. Fix login for AD users by provisioning the Jellyfin account during
+  authentication (JIT). Add a "Test User Search" button to validate the base
+  DN and user filter. Disable the library allowlist when "Allow all libraries"
+  is selected. Set the assembly version so the plugin no longer shows as
+  0.0.0.0. Replaces the stale-user prune task with the broader sync task.
   0.1.0.1: Packaging fix — ship the Windows runtime build of
-  System.DirectoryServices.Protocols flat in the plugin folder. The v0.1.0.0
-  zip shipped the reference assembly alongside per-RID copies, which made
-  the plugin throw PlatformNotSupportedException at runtime and trip a
-  duplicate-load error in Jellyfin's plugin manager.
+  System.DirectoryServices.Protocols flat in the plugin folder.
   0.1.0.0: Initial release.

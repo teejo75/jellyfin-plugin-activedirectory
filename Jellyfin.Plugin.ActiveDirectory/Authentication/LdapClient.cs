@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.DirectoryServices.Protocols;
+using System.Linq;
 using System.Net;
 using Jellyfin.Plugin.ActiveDirectory.Configuration;
 using Jellyfin.Plugin.ActiveDirectory.Security;
@@ -179,48 +180,98 @@ public sealed class LdapClient
     }
 
     /// <summary>
-    /// Returns the set of <c>sAMAccountName</c> values currently present under the search base.
-    /// Used by the stale-user prune task.
+    /// Enumerates users under the search base matching the given filter, reading the
+    /// username, display name and <c>userAccountControl</c> attributes.
     /// </summary>
-    /// <returns>A set of usernames (case-insensitive).</returns>
-    public HashSet<string> ListAllUsernames()
+    /// <param name="filter">The LDAP filter (no <c>{username}</c> placeholder).</param>
+    /// <param name="sizeLimit">
+    /// When greater than zero, a single search bounded to this many entries is performed
+    /// (used by the "test user search" preview). When zero, every matching entry is
+    /// returned using paged results (used by sync).
+    /// </param>
+    /// <returns>The matched user entries.</returns>
+    public IReadOnlyList<LdapUserEntry> SearchUsers(string filter, int sizeLimit = 0)
     {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
+        var result = new List<LdapUserEntry>();
+        using var conn = OpenConnection();
+        BindServiceAccount(conn);
+
+        var attrs = new[]
         {
-            using var conn = OpenConnection();
-            BindServiceAccount(conn);
+            _config.UsernameAttribute,
+            _config.DisplayNameAttribute,
+            "distinguishedName",
+            "userAccountControl",
+        };
 
-            var filter = "(objectClass=user)";
-            var request = new SearchRequest(
-                _config.SearchBase,
-                filter,
-                SearchScope.Subtree,
-                _config.UsernameAttribute);
-
-            var response = (SearchResponse)conn.SendRequest(request);
-            foreach (SearchResultEntry entry in response.Entries)
+        if (sizeLimit > 0)
+        {
+            var request = new SearchRequest(_config.SearchBase, filter, SearchScope.Subtree, attrs)
             {
-                var attr = entry.Attributes[_config.UsernameAttribute];
-                if (attr is null || attr.Count == 0)
+                SizeLimit = sizeLimit,
+            };
+            try
+            {
+                var response = (SearchResponse)conn.SendRequest(request);
+                foreach (SearchResultEntry entry in response.Entries)
                 {
-                    continue;
-                }
-
-                var value = attr[0] as string;
-                if (!string.IsNullOrEmpty(value))
-                {
-                    result.Add(value);
+                    result.Add(MapEntry(entry));
                 }
             }
+            catch (DirectoryOperationException ex) when (ex.Response?.ResultCode == ResultCode.SizeLimitExceeded)
+            {
+                if (ex.Response is SearchResponse sr)
+                {
+                    foreach (SearchResultEntry entry in sr.Entries)
+                    {
+                        result.Add(MapEntry(entry));
+                    }
+                }
+            }
+
+            return result;
         }
-        catch (Exception ex)
+
+        // Paged enumeration for the full sync — AD caps a single search at MaxPageSize
+        // (1000 by default), so we must page through the result set.
+        var pageControl = new PageResultRequestControl(500);
+        var searchRequest = new SearchRequest(_config.SearchBase, filter, SearchScope.Subtree, attrs);
+        searchRequest.Controls.Add(pageControl);
+
+        while (true)
         {
-            _logger.LogError(ex, "AD: failed to enumerate users for prune");
-            throw;
+            var response = (SearchResponse)conn.SendRequest(searchRequest);
+            foreach (SearchResultEntry entry in response.Entries)
+            {
+                result.Add(MapEntry(entry));
+            }
+
+            var pageResponse = response.Controls
+                .OfType<PageResultResponseControl>()
+                .FirstOrDefault();
+            if (pageResponse is null || pageResponse.Cookie.Length == 0)
+            {
+                break;
+            }
+
+            pageControl.Cookie = pageResponse.Cookie;
         }
 
         return result;
+    }
+
+    private LdapUserEntry MapEntry(SearchResultEntry entry)
+    {
+        var uacRaw = GetAttr(entry, "userAccountControl");
+        _ = int.TryParse(uacRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var uac);
+
+        return new LdapUserEntry
+        {
+            DistinguishedName = entry.DistinguishedName,
+            Username = GetAttr(entry, _config.UsernameAttribute) ?? string.Empty,
+            DisplayName = GetAttr(entry, _config.DisplayNameAttribute),
+            UserAccountControl = uac,
+        };
     }
 
     private LdapConnection OpenConnection()

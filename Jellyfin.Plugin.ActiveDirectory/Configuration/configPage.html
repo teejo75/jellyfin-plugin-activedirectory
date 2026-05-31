@@ -80,6 +80,14 @@
                     <label class="inputLabel inputLabelUnfocused" for="DisplayNameAttribute">Display name attribute</label>
                     <input id="DisplayNameAttribute" name="DisplayNameAttribute" type="text" is="emby-input" />
                 </div>
+                <div>
+                    <button is="emby-button" type="button" id="TestUserSearchButton" class="raised emby-button">
+                        <span>Test User Search</span>
+                    </button>
+                    <span id="TestUserSearchStatus" style="margin-left: 1em;"></span>
+                    <div class="fieldDescription">Saves the current settings, then runs the user filter (with <code>{username}</code> = <code>*</code>) against the search base and lists matches.</div>
+                    <div id="TestUserSearchResults" style="margin-top: 0.5em;"></div>
+                </div>
 
                 <h2>Admin Mapping</h2>
                 <div class="inputContainer">
@@ -96,17 +104,43 @@
                     <div class="fieldDescription">Adds one extra LDAP query per admin-user login. Disable for non-AD directories or to fall back to direct memberOf checks only.</div>
                 </div>
 
-                <h2>Lifecycle</h2>
+                <h2>User Synchronisation</h2>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label">
-                        <input id="EnableStaleUserPruning" name="EnableStaleUserPruning" type="checkbox" is="emby-checkbox" />
-                        <span>Enable monthly prune of Jellyfin users no longer present in AD</span>
+                        <input id="EnableJitProvisioning" name="EnableJitProvisioning" type="checkbox" is="emby-checkbox" />
+                        <span>Create users on first login (just-in-time provisioning)</span>
                     </label>
-                    <div class="fieldDescription">Run on demand from <em>Dashboard → Scheduled Tasks → Prune stale Active Directory users</em>.</div>
+                    <div class="fieldDescription">When off, users must be created by a sync before they can log in.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="EnableScheduledSync" name="EnableScheduledSync" type="checkbox" is="emby-checkbox" />
+                        <span>Enable daily scheduled synchronisation</span>
+                    </label>
+                    <div class="fieldDescription">Runs once a day. Also runnable on demand below or from <em>Dashboard → Scheduled Tasks → Synchronise Active Directory users</em>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="SyncDeletesRemovedUsers" name="SyncDeletesRemovedUsers" type="checkbox" is="emby-checkbox" />
+                        <span>Delete (instead of disable) users removed/disabled in AD</span>
+                    </label>
+                    <div class="fieldDescription">Off (default) disables the Jellyfin account, preserving watch state. On permanently deletes it.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="SyncUserFilter">Sync user filter</label>
+                    <input id="SyncUserFilter" name="SyncUserFilter" type="text" is="emby-input" />
+                    <div class="fieldDescription">LDAP filter used to enumerate all users that should exist in Jellyfin (no <code>{username}</code> placeholder).</div>
+                </div>
+                <div style="margin-top: 0.5em;">
+                    <button is="emby-button" type="button" id="SyncNowButton" class="raised emby-button">
+                        <span>Synchronise now</span>
+                    </button>
+                    <span id="SyncNowResult" style="margin-left: 1em;"></span>
+                    <div class="fieldDescription">Saves the current settings, then runs a full sync immediately.</div>
                 </div>
 
                 <h2>Default User Policy</h2>
-                <p>Applied when a new Jellyfin user is provisioned on first successful AD login. Changes here do not retroactively affect existing users.</p>
+                <p>Applied when a new Jellyfin user is provisioned (by login or sync). Use "Apply policy to existing users" below to push changes to users already created.</p>
 
                 <h3>Live TV</h3>
                 <div class="checkboxContainer">
@@ -300,7 +334,10 @@
             ['DisplayNameAttribute', 'value'],
             ['AdminGroupDn', 'value'],
             ['UseNestedGroupsForAdmin', 'checked'],
-            ['EnableStaleUserPruning', 'checked']
+            ['EnableJitProvisioning', 'checked'],
+            ['EnableScheduledSync', 'checked'],
+            ['SyncDeletesRemovedUsers', 'checked'],
+            ['SyncUserFilter', 'value']
         ];
 
         var policyBoolFields = [
@@ -409,10 +446,21 @@
                             +  '</label></div>';
                     });
                     host.innerHTML = html;
+                    updateLibraryPickerEnabledState();
                 })
                 .catch(function(err) {
                     host.innerHTML = '<em>Could not load libraries: ' + escapeHtml(String(err)) + '</em>';
                 });
+        }
+
+        // Disable the per-library checkboxes when "Allow all libraries" is checked,
+        // since the allowlist is moot in that case.
+        function updateLibraryPickerEnabledState() {
+            var allowAll = document.getElementById('EnableAllFolders').checked;
+            var host = document.getElementById('EnabledFoldersPicker');
+            host.style.opacity = allowAll ? '0.5' : '';
+            host.querySelectorAll('input[type="checkbox"][data-folder-id]')
+                .forEach(function(el) { el.disabled = allowAll; });
         }
 
         function collectLibraryPickerSelection() {
@@ -520,6 +568,89 @@
                 })
                 .then(function(r) {
                     resultEl.textContent = 'Updated ' + r.Updated + ' of ' + r.Total + ' plugin-owned users.';
+                    resultEl.style.color = 'green';
+                })
+                .catch(function(err) {
+                    resultEl.textContent = 'Request failed: ' + (err && err.message ? err.message : err);
+                    resultEl.style.color = 'red';
+                });
+            });
+
+        document.getElementById('EnableAllFolders')
+            .addEventListener('change', updateLibraryPickerEnabledState);
+
+        // Persist the on-screen settings, then run the given endpoint.
+        function saveThen(action) {
+            return saveBindPasswordIfDirty()
+                .then(function() {
+                    return ApiClient.getPluginConfiguration(ActiveDirectoryConfig.pluginUniqueId);
+                })
+                .then(function(config) {
+                    readFormIntoConfig(config);
+                    return ApiClient.updatePluginConfiguration(ActiveDirectoryConfig.pluginUniqueId, config);
+                })
+                .then(action);
+        }
+
+        document.getElementById('TestUserSearchButton')
+            .addEventListener('click', function() {
+                var statusEl = document.getElementById('TestUserSearchStatus');
+                var resultsEl = document.getElementById('TestUserSearchResults');
+                statusEl.textContent = 'Searching...';
+                statusEl.style.color = '';
+                resultsEl.innerHTML = '';
+                saveThen(function() {
+                    return ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('Plugins/ActiveDirectory/TestUserSearch'),
+                        dataType: 'json'
+                    });
+                })
+                .then(function(r) {
+                    statusEl.textContent = (r.Success ? '✓ ' : '✗ ') + r.Message;
+                    statusEl.style.color = r.Success ? 'green' : 'red';
+                    if (r.Users && r.Users.length) {
+                        var html = '<table style="border-collapse:collapse;width:100%;margin-top:0.5em;">'
+                            + '<thead><tr>'
+                            + '<th style="text-align:left;padding:4px;border-bottom:1px solid #888;">Username</th>'
+                            + '<th style="text-align:left;padding:4px;border-bottom:1px solid #888;">Display name</th>'
+                            + '<th style="text-align:left;padding:4px;border-bottom:1px solid #888;">DN</th>'
+                            + '<th style="text-align:left;padding:4px;border-bottom:1px solid #888;">Disabled</th>'
+                            + '</tr></thead><tbody>';
+                        r.Users.forEach(function(u) {
+                            html += '<tr>'
+                                + '<td style="padding:4px;">' + escapeHtml(u.Username) + '</td>'
+                                + '<td style="padding:4px;">' + escapeHtml(u.DisplayName || '') + '</td>'
+                                + '<td style="padding:4px;font-size:90%;">' + escapeHtml(u.DistinguishedName) + '</td>'
+                                + '<td style="padding:4px;">' + (u.Disabled ? 'yes' : 'no') + '</td>'
+                                + '</tr>';
+                        });
+                        html += '</tbody></table>';
+                        resultsEl.innerHTML = html;
+                    }
+                })
+                .catch(function(err) {
+                    statusEl.textContent = 'Request failed: ' + (err && err.message ? err.message : err);
+                    statusEl.style.color = 'red';
+                });
+            });
+
+        document.getElementById('SyncNowButton')
+            .addEventListener('click', function() {
+                var resultEl = document.getElementById('SyncNowResult');
+                resultEl.textContent = 'Synchronising...';
+                resultEl.style.color = '';
+                saveThen(function() {
+                    return ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('Plugins/ActiveDirectory/Sync'),
+                        dataType: 'json'
+                    });
+                })
+                .then(function(r) {
+                    resultEl.textContent = 'Created ' + r.Created + ', re-enabled ' + r.Reenabled
+                        + ', disabled ' + r.Disabled + ', deleted ' + r.Deleted
+                        + ' (' + r.ActiveInAd + ' active in AD).';
                     resultEl.style.color = 'green';
                 })
                 .catch(function(err) {

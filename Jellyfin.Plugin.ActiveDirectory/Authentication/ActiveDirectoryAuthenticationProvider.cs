@@ -1,10 +1,12 @@
 using System;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.ActiveDirectory.Configuration;
+using Jellyfin.Plugin.ActiveDirectory.Provisioning;
+using MediaBrowser.Common;
 using MediaBrowser.Controller.Authentication;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Users;
 using Microsoft.Extensions.Logging;
 using AuthenticationException = MediaBrowser.Controller.Authentication.AuthenticationException;
@@ -22,22 +24,30 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
     /// so <see cref="GetNewUserPolicy"/> can consult AD group membership when Jellyfin
     /// calls it to provision the new user.
     /// </summary>
-    private static readonly AsyncLocal<LdapUserEntry?> _lastAuthEntry = new();
+    private static readonly System.Threading.AsyncLocal<LdapUserEntry?> _lastAuthEntry = new();
 
     private readonly ILogger<ActiveDirectoryAuthenticationProvider> _logger;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly IApplicationHost _applicationHost;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ActiveDirectoryAuthenticationProvider"/> class.
     /// </summary>
     /// <param name="logger">Logger.</param>
     /// <param name="loggerFactory">Logger factory used to construct sub-loggers.</param>
+    /// <param name="applicationHost">
+    /// Application host. Used to resolve <see cref="IUserManager"/> lazily; injecting it
+    /// directly would create a DI cycle because the user manager itself depends on the
+    /// set of authentication providers.
+    /// </param>
     public ActiveDirectoryAuthenticationProvider(
         ILogger<ActiveDirectoryAuthenticationProvider> logger,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory,
+        IApplicationHost applicationHost)
     {
         _logger = logger;
         _loggerFactory = loggerFactory;
+        _applicationHost = applicationHost;
     }
 
     /// <inheritdoc />
@@ -54,7 +64,7 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
     }
 
     /// <inheritdoc />
-    public Task<ProviderAuthenticationResult> Authenticate(string username, string password)
+    public async Task<ProviderAuthenticationResult> Authenticate(string username, string password)
     {
         var cfg = Plugin.Instance?.Configuration;
         if (cfg is null || string.IsNullOrWhiteSpace(cfg.LdapHost))
@@ -73,11 +83,20 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
         _lastAuthEntry.Value = entry;
         _logger.LogInformation("AD: authenticated '{User}' ({Dn})", entry.Username, entry.DistinguishedName);
 
-        return Task.FromResult(new ProviderAuthenticationResult
+        // Just-in-time provisioning: create the Jellyfin user now if it doesn't exist.
+        // Without this, UserManager.AuthenticateUser sees a null user after a successful
+        // external authentication and rejects the login. Jellyfin applies the policy from
+        // GetNewUserPolicy() once it finds the user we create here.
+        if (cfg.EnableJitProvisioning)
+        {
+            await EnsureJellyfinUserAsync(entry.Username).ConfigureAwait(false);
+        }
+
+        return new ProviderAuthenticationResult
         {
             Username = entry.Username,
             DisplayName = entry.DisplayName,
-        });
+        };
     }
 
     /// <inheritdoc />
@@ -94,51 +113,40 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
     public UserPolicy GetNewUserPolicy()
     {
         var cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var t = cfg.UserPolicy;
         var entry = _lastAuthEntry.Value;
 
         var isAdmin = entry is not null
             && !string.IsNullOrWhiteSpace(cfg.AdminGroupDn)
             && CheckAdminGroup(cfg, entry);
 
-        var policy = new UserPolicy
-        {
-            IsAdministrator = isAdmin,
-            IsHidden = false,
-            IsDisabled = false,
-            EnableUserPreferenceAccess = t.EnableUserPreferenceAccess,
-            EnableRemoteControlOfOtherUsers = t.EnableRemoteControlOfOtherUsers,
-            EnableSharedDeviceControl = t.EnableSharedDeviceControl,
-            EnableRemoteAccess = t.EnableRemoteAccess,
-            EnableLiveTvManagement = t.EnableLiveTvManagement,
-            EnableLiveTvAccess = t.EnableLiveTvAccess,
-            EnableMediaPlayback = t.EnableMediaPlayback,
-            EnableAudioPlaybackTranscoding = t.EnableAudioPlaybackTranscoding,
-            EnableVideoPlaybackTranscoding = t.EnableVideoPlaybackTranscoding,
-            EnablePlaybackRemuxing = t.EnablePlaybackRemuxing,
-            EnableContentDeletion = t.EnableContentDeletion,
-            EnableContentDownloading = t.EnableContentDownloading,
-            EnableSyncTranscoding = t.EnableSyncTranscoding,
-            EnableMediaConversion = t.EnableMediaConversion,
-            EnableCollectionManagement = t.EnableCollectionManagement,
-            EnableSubtitleManagement = t.EnableSubtitleManagement,
-            EnableLyricManagement = t.EnableLyricManagement,
-            EnableAllDevices = t.EnableAllDevices,
-            EnabledDevices = t.EnabledDevices,
-            EnableAllChannels = t.EnableAllChannels,
-            EnabledChannels = ParseGuidArray(t.EnabledChannels),
-            EnableAllFolders = t.EnableAllFolders,
-            EnabledFolders = ParseGuidArray(t.EnabledFolders),
-            MaxActiveSessions = t.MaxActiveSessions,
-            RemoteClientBitrateLimit = t.RemoteClientBitrateLimit,
-            EnableContentDeletionFromFolders = Array.Empty<string>(),
-            BlockedTags = Array.Empty<string>(),
-            AllowedTags = Array.Empty<string>(),
-            AuthenticationProviderId = GetType().FullName ?? nameof(ActiveDirectoryAuthenticationProvider),
-            PasswordResetProviderId = string.Empty,
-        };
+        return UserPolicyMapper.Build(cfg.UserPolicy, isAdmin, GetType().FullName!);
+    }
 
-        return policy;
+    private async Task EnsureJellyfinUserAsync(string username)
+    {
+        var userManager = _applicationHost.Resolve<IUserManager>();
+        if (userManager is null)
+        {
+            _logger.LogWarning("AD: could not resolve IUserManager; skipping JIT provisioning.");
+            return;
+        }
+
+        var exists = userManager.Users
+            .Any(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase));
+        if (exists)
+        {
+            return;
+        }
+
+        try
+        {
+            await userManager.CreateUserAsync(username).ConfigureAwait(false);
+            _logger.LogInformation("AD: JIT-provisioned Jellyfin user '{User}'.", username);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "AD: JIT provisioning failed for '{User}'.", username);
+        }
     }
 
     private bool CheckAdminGroup(PluginConfiguration cfg, LdapUserEntry entry)
@@ -158,24 +166,5 @@ public sealed class ActiveDirectoryAuthenticationProvider : IAuthenticationProvi
         // Slow path: transitive check via LDAP_MATCHING_RULE_IN_CHAIN.
         var client = new LdapClient(cfg, _loggerFactory.CreateLogger<LdapClient>());
         return client.IsUserInAdminGroup(entry.DistinguishedName);
-    }
-
-    private static Guid[] ParseGuidArray(string[] input)
-    {
-        if (input is null || input.Length == 0)
-        {
-            return Array.Empty<Guid>();
-        }
-
-        var result = new System.Collections.Generic.List<Guid>(input.Length);
-        foreach (var raw in input)
-        {
-            if (Guid.TryParse(raw, out var g))
-            {
-                result.Add(g);
-            }
-        }
-
-        return result.ToArray();
     }
 }
